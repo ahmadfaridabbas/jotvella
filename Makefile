@@ -45,14 +45,14 @@ clean-importer:
 
 # Assemble a double-clickable Jotvella.app bundle (Dock icon, Finder launch).
 # Builds in release, compiles the icon from the iconset, and copies the
-# SwiftPM resource bundle next to the executable so Bundle.module resolves
-# the OneNote importer inside the app.
+# SwiftPM resource bundle into Contents/Resources, where Bundle.module looks for
+# the OneNote importer (the app crashes on import if it is anywhere else).
 app: importer
 	swift build -c $(CONFIG)
 	rm -rf "$(APP)"
 	mkdir -p "$(APP_MACOS)" "$(APP_RESOURCES)"
 	cp "$(BIN_DIR)/Jotvella" "$(APP_MACOS)/Jotvella"
-	cp -R "$(BIN_DIR)/$(RESOURCE_BUNDLE)" "$(APP_MACOS)/$(RESOURCE_BUNDLE)"
+	cp -R "$(BIN_DIR)/$(RESOURCE_BUNDLE)" "$(APP_RESOURCES)/$(RESOURCE_BUNDLE)"
 	cp Packaging/Info.plist "$(APP_CONTENTS)/Info.plist"
 	iconutil -c icns "$(ICONSET)" -o "$(APP_RESOURCES)/JotvellaAppIcon.icns"
 	printf 'APPL????' > "$(APP_CONTENTS)/PkgInfo"
