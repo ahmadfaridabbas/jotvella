@@ -73,6 +73,7 @@ struct RichTextEditor: NSViewRepresentable {
         for (range, color) in replacements { value.addAttribute(.foregroundColor, value: color, range: range) }
         return value
     }
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.flushPendingChanges() }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
         context.coordinator.parent = self
@@ -123,16 +124,24 @@ struct RichTextEditor: NSViewRepresentable {
         var lastIsCode = false
         private weak var textView: NSTextView?
         private var frameObserver: NSObjectProtocol?
+        private var flushObserver: NSObjectProtocol?
         private var lastReportedHeight: CGFloat = -1
         private var heightReportPending = false
         private var lastFindKey = ""
         init(_ parent: RichTextEditor) { self.parent = parent }
-        deinit { if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) } }
+        deinit {
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+            if let flushObserver { NotificationCenter.default.removeObserver(flushObserver) }
+        }
 
         func attach(scroll: NSScrollView, textView: NSTextView) {
             self.textView = textView
             frameObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll, queue: .main) { [weak self] _ in
                 self?.scheduleHeightReport()
+            }
+            // No queue: it must run before the code that posted it carries on.
+            flushObserver = NotificationCenter.default.addObserver(forName: .jotvellaFlushEditors, object: nil, queue: nil) { [weak self] _ in
+                self?.flushPendingChanges()
             }
         }
 
@@ -215,8 +224,12 @@ struct RichTextEditor: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300), execute: work)
         }
         func textDidEndEditing(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView else { return }
-            flushRichTextChanges(in: view)
+            flushPendingChanges()
+        }
+        /// Hands over formatting still waiting for the typing pause, if there is any.
+        func flushPendingChanges() {
+            guard pendingTextProcessing != nil, let textView else { return }
+            flushRichTextChanges(in: textView)
         }
         private func flushRichTextChanges(in view: NSTextView) {
             pendingTextProcessing?.cancel()

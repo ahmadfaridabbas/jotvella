@@ -12,11 +12,23 @@ final class NotebookStore: ObservableObject {
     @Published var notebooks: [Notebook] = [] { didSet { schedulePersist() } }
     @Published var selectedNotebook: UUID?
     @Published var selectedSection: UUID?
-    @Published var selectedPage: UUID?
+    @Published var selectedPage: UUID? {
+        // Hand over the old page's pending edits while its editors still exist.
+        willSet { if newValue != selectedPage { flushEditors() } }
+    }
     @Published var query = ""
     let root: URL
     let persistenceQueue = DispatchQueue(label: "com.jotvella.notebooks.persistence", qos: .utility)
+    /// Why the last save failed, or nil when everything is saved.
+    @Published private(set) var saveError: String?
+    /// Files that could not be read when the library was loaded. They are never changed or deleted.
+    @Published private(set) var unreadableFiles: [URL] = []
     private var pendingPersist: DispatchWorkItem?
+    private var saveRetry: DispatchWorkItem?
+    private var saveGeneration = 0
+    private var finishedSaveGeneration = 0
+    private var deletedNotebookIDs = Set<UUID>()
+    private var deletedSectionIDs = Set<UUID>()
     var automaticBackupInProgress = false
 
     init() {
@@ -25,21 +37,23 @@ final class NotebookStore: ObservableObject {
         root = base
         try? FileManager.default.createDirectory(at: packagesRoot, withIntermediateDirectories: true)
         if let packaged = loadNotebookPackages(), !packaged.isEmpty {
-            notebooks = Self.joiningAdjacentPlainTextBlocks(in: packaged)
-            persist() // Upgrade older package metadata and retain explicit notebook order.
+            notebooks = packaged
+            saveNow() // Upgrade older package metadata and retain explicit notebook order.
+        } else if !unreadableFiles.isEmpty {
+            notebooks = [] // There are notes on disk, just none this version can read. Do not start a sample library.
         } else if FileManager.default.fileExists(atPath: packagesRoot.appendingPathComponent(".empty-library").path) {
             notebooks = []
         } else if let data = try? Data(contentsOf: base.appendingPathComponent("notebooks.json")),
                   let decoded = try? JSONDecoder().decode([Notebook].self, from: data) {
             notebooks = Self.joiningAdjacentPlainTextBlocks(in: decoded)
-            persist() // One-time migration; the legacy JSON remains as a backup.
+            saveNow() // One-time migration; the legacy JSON remains as a backup.
         } else {
             let page = NotePage(title: "Jotvella — Product Vision", body: "A personal knowledge space should feel less like managing a system and more like returning to a familiar desk. Jotvella brings the reassurance of notebooks together with the freedom to shape a page as ideas take form.\n\nWhat we’re making\nA quiet place to collect, organize, write, and revisit the knowledge that matters to one person. The structure should be there when you need it, then recede while you think.\n\nProduct goals\n• Make capture immediate, and make returning to an idea feel effortless.\n• Give every thought a natural home: notebook, section, page, or a freeform space.\n• Keep writing comfortable across a quick note and a long-form session.\n\nPrinciples\nLocal-first by intention. Calm by default. Flexible without asking people to learn a new way to think.")
             notebooks = [Notebook(name: "Personal", sections: [NoteSection(name: "Journal", pages: []), NoteSection(name: "Reading", pages: []), NoteSection(name: "Ideas", pages: [])]), Notebook(name: "Software Projects", sections: [NoteSection(name: "Jotvella", pages: [page, NotePage(title: "UX Research"), NotePage(title: "Development Notes")]), NoteSection(name: "KegPilot", pages: [])]), Notebook(name: "Professional", sections: [])]
             selectedNotebook = notebooks[1].id
             selectedSection = notebooks[1].sections[0].id
             selectedPage = page.id
-            persist()
+            saveNow()
         }
         if selectedNotebook == nil { selectFirstPage() }
         moveSectionIconsToBook()
@@ -51,7 +65,7 @@ final class NotebookStore: ObservableObject {
         let key = "didMoveAllSectionIconsToBookClosed"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)
-        if Self.setAllSectionIcons(in: &notebooks) { persist() }
+        if Self.setAllSectionIcons(in: &notebooks) { saveNow() }
     }
 
     /// Returns true if any section changed.
@@ -85,7 +99,7 @@ final class NotebookStore: ObservableObject {
         }
 
         for block in blocks {
-            if block.text != nil && block.richTextData == nil {
+            if block.text != nil && block.richTextData == nil && block.isCode != true {
                 pending.append(block)
             } else {
                 flushPending()
@@ -104,10 +118,8 @@ final class NotebookStore: ObservableObject {
         let markers = ["\u{fffd}HYPERLINK \"", "HYPERLINK \""]
         for marker in markers {
             while let range = value.range(of: marker) {
-                guard let closingQuote = value[range.upperBound...].firstIndex(of: "\"") else {
-                    value.removeSubrange(range.lowerBound..<value.endIndex)
-                    break
-                }
+                // Without a closing quote this is ordinary text, not a link field.
+                guard let closingQuote = value[range.upperBound...].firstIndex(of: "\"") else { break }
                 let prefixScalars = value.unicodeScalars[..<range.lowerBound]
                 let start = prefixScalars.last?.value == 0xFDDf ? value.index(before: range.lowerBound) : range.lowerBound
                 value.removeSubrange(start...closingQuote)
@@ -116,7 +128,8 @@ final class NotebookStore: ObservableObject {
         return value
     }
 
-    /// Repair pages imported by earlier builds when the notebook is loaded.
+    /// Repairs pages from the original single-file library, once, when it is migrated to packages.
+    /// Not for everyday loading: it would edit text the user typed.
     static func joiningAdjacentPlainTextBlocks(in notebooks: [Notebook]) -> [Notebook] {
         notebooks.map { original in
             var notebook = original
@@ -153,29 +166,82 @@ final class NotebookStore: ObservableObject {
         let target = FileManager.default.fileExists(atPath: package.path) ? package : packagesRoot
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
-    func loadNotebookPackages() -> [Notebook]? {
-        guard let urls = try? FileManager.default.contentsOfDirectory(at: packagesRoot, includingPropertiesForKeys: nil),
-              !urls.isEmpty else { return nil }
-        let decoder = JSONDecoder()
-        let notebooks = urls.filter { $0.pathExtension == "jotpkg" }.compactMap { packageURL -> (Notebook, Int)? in
-            let tocURL = packageURL.appendingPathComponent("Notebook.jottoc")
-            if let data = try? Data(contentsOf: tocURL),
-               let toc = try? decoder.decode(NotebookPackageTOC.self, from: data),
-               toc.formatVersion == 1 {
-                let sections = toc.sectionIDs.compactMap { sectionID -> NoteSection? in
-                    let sectionURL = packageURL.appendingPathComponent("Sections", isDirectory: true)
-                        .appendingPathComponent("\(sectionID.uuidString).jotdoc")
-                    guard let sectionData = try? Data(contentsOf: sectionURL) else { return nil }
-                    return try? decoder.decode(NoteSection.self, from: sectionData)
-                }
-                return (Notebook(id: toc.notebookID, name: toc.notebookName, sections: sections, isStarred: toc.isStarred), toc.orderNum)
+    /// Only used to find out whether an index was written by a newer version of the app.
+    private struct FormatProbe: Decodable { var formatVersion: Int? }
+
+    private func loadPackage(at packageURL: URL, decoder: JSONDecoder) -> (Notebook, Int)? {
+        let manager = FileManager.default
+        let tocURL = packageURL.appendingPathComponent("Notebook.jottoc")
+        let sectionsURL = packageURL.appendingPathComponent("Sections", isDirectory: true)
+        let sectionFileIDs = ((try? manager.contentsOfDirectory(at: sectionsURL, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "jotdoc" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
+
+        var toc: NotebookPackageTOC
+        if manager.fileExists(atPath: tocURL.path) {
+            guard let data = try? Data(contentsOf: tocURL) else { unreadableFiles.append(tocURL); return nil }
+            if let version = (try? decoder.decode(FormatProbe.self, from: data))?.formatVersion, version != 1 {
+                unreadableFiles.append(packageURL)
+                return nil
             }
+            if let decoded = try? decoder.decode(NotebookPackageTOC.self, from: data) {
+                toc = decoded
+            } else if let recovered = recoveredTOC(for: packageURL, sectionIDs: sectionFileIDs) {
+                toc = recovered
+            } else {
+                unreadableFiles.append(tocURL)
+                return nil
+            }
+        } else {
             // Read the first package format written during development.
-            let legacyURL = packageURL.appendingPathComponent("manifest.json")
-            guard let data = try? Data(contentsOf: legacyURL),
-                  let manifest = try? decoder.decode(NotebookPackageManifest.self, from: data),
-                  manifest.formatVersion == 1 else { return nil }
-            return (manifest.notebook, 0)
+            if let data = try? Data(contentsOf: packageURL.appendingPathComponent("manifest.json")),
+               let manifest = try? decoder.decode(NotebookPackageManifest.self, from: data),
+               manifest.formatVersion == 1 { return (manifest.notebook, 0) }
+            guard let recovered = recoveredTOC(for: packageURL, sectionIDs: sectionFileIDs) else { return nil }
+            toc = recovered
+        }
+
+        // Section files the index does not mention (an interrupted save, or a repaired file) are added at the end.
+        let listed = Set(toc.sectionIDs)
+        let sections = (toc.sectionIDs + sectionFileIDs.filter { !listed.contains($0) }).compactMap { sectionID -> NoteSection? in
+            let url = sectionsURL.appendingPathComponent("\(sectionID.uuidString).jotdoc")
+            guard let data = try? Data(contentsOf: url), var section = try? decoder.decode(NoteSection.self, from: data) else {
+                unreadableFiles.append(url)
+                return nil
+            }
+            section.id = sectionID
+            return section
+        }
+        return (Notebook(id: toc.notebookID, name: toc.notebookName, sections: sections, isStarred: toc.isStarred), toc.orderNum)
+    }
+
+    /// Rebuilds a damaged or missing index from the section files, which hold the actual notes.
+    private func recoveredTOC(for packageURL: URL, sectionIDs: [UUID]) -> NotebookPackageTOC? {
+        guard !sectionIDs.isEmpty, let id = UUID(uuidString: packageURL.deletingPathExtension().lastPathComponent) else { return nil }
+        return NotebookPackageTOC(notebookID: id, notebookName: "Recovered Notebook", sectionIDs: sectionIDs, orderNum: Int.max)
+    }
+
+    /// Reads every notebook package. Anything that cannot be read is left untouched on disk and
+    /// listed in `unreadableFiles`, so the user can be told and nothing is lost.
+    func loadNotebookPackages() -> [Notebook]? {
+        unreadableFiles = []
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(at: packagesRoot, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "jotpkg" }
+        } catch {
+            unreadableFiles = [packagesRoot]
+            return nil
+        }
+        let decoder = JSONDecoder()
+        var loadedIDs = Set<UUID>()
+        let notebooks = urls.compactMap { packageURL -> (Notebook, Int)? in
+            guard let loaded = loadPackage(at: packageURL, decoder: decoder) else { return nil }
+            // A copied package carries the original's id. Only the package saves go to is opened; the copy stays on disk.
+            let canonical = self.packageURL(for: loaded.0.id)
+            if packageURL.lastPathComponent != canonical.lastPathComponent, FileManager.default.fileExists(atPath: canonical.path) { return nil }
+            return loadedIDs.insert(loaded.0.id).inserted ? loaded : nil
         }
         guard !notebooks.isEmpty else { return nil }
         if notebooks.allSatisfy({ $0.1 == 0 }),
@@ -185,6 +251,12 @@ final class NotebookStore: ObservableObject {
             return notebooks.sorted { legacyOrder[$0.0.id, default: Int.max] < legacyOrder[$1.0.id, default: Int.max] }.map(\.0)
         }
         return notebooks.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    /// Called when the library on disk has been replaced by a backup, which may contain items deleted earlier.
+    func forgetDeletions() {
+        deletedNotebookIDs = []
+        deletedSectionIDs = []
     }
 
     var currentPage: NotePage? {
@@ -220,6 +292,12 @@ final class NotebookStore: ObservableObject {
         if selectedNotebook != nil && query.isEmpty { selectedNotebook = notebook.id } else { selectedNotebook = nil }
         selectedSection = section.id; selectedPage = page.id
     }
+    /// Changes a specific page, whatever is selected. Editors use this so a late edit reaches its own page.
+    func updatePage(_ pageID: UUID, _ change: (inout NotePage) -> Void) {
+        guard let at = locatePage(pageID) else { return }
+        change(&notebooks[at.notebook].sections[at.section].pages[at.page])
+        notebooks[at.notebook].sections[at.section].pages[at.page].modified = .now
+    }
     func updatePage(_ change: (inout NotePage) -> Void) {
         guard let notebookID = currentNotebook?.id, let ni = notebooks.firstIndex(where: { $0.id == notebookID }), let si = notebooks[ni].sections.firstIndex(where: { $0.id == selectedSection }) ?? notebooks[ni].sections.firstIndex(where: { $0.pages.contains(where: { $0.id == selectedPage }) }), let pi = notebooks[ni].sections[si].pages.firstIndex(where: { $0.id == selectedPage }) else { return }
         change(&notebooks[ni].sections[si].pages[pi]); notebooks[ni].sections[si].pages[pi].modified = .now
@@ -248,6 +326,7 @@ final class NotebookStore: ObservableObject {
     /// Removes the body, tables and pictures of a page, leaving one empty text block (`keepBlockID`).
     /// The title and tags stay. Registers an undo (and, from that, a redo) with `undoManager`.
     func clearPageContent(pageID: UUID, keeping keepBlockID: UUID, undoManager: UndoManager?) {
+        flushEditors()
         guard let at = locatePage(pageID) else { return }
         let page = notebooks[at.notebook].sections[at.section].pages[at.page]
         var files: [String: Data] = [:]
@@ -337,6 +416,7 @@ final class NotebookStore: ObservableObject {
         let selectionWasDeleted = selectedNotebook == id
             || notebook.sections.contains(where: { $0.id == selectedSection })
             || notebook.sections.contains(where: { $0.pages.contains(where: { $0.id == selectedPage }) })
+        deletedNotebookIDs.insert(id)
         notebooks.remove(at: index)
         try? FileManager.default.removeItem(at: packageURL(for: id))
         if selectionWasDeleted {
@@ -356,6 +436,7 @@ final class NotebookStore: ObservableObject {
             let url = packageURL(for: notebookID).appendingPathComponent("Resources", isDirectory: true).appendingPathComponent(image.filename)
             try? FileManager.default.removeItem(at: url)
         }
+        deletedSectionIDs.insert(sectionID)
         notebooks[ni].sections.remove(at: si)
         if selectedContentWasDeleted {
             selectedNotebook = nil
@@ -530,56 +611,106 @@ final class NotebookStore: ObservableObject {
         notebooks[notebookIndex].sections[sectionIndex].pages[pageIndex].modified = .now
         try? FileManager.default.removeItem(at: resourceURL)
     }
+    /// Saves everything right away, including formatting an editor has not handed over yet.
     func saveNow() {
+        flushEditors()
         pendingPersist?.cancel()
         pendingPersist = nil
-        let snapshot = notebooks
-        let root = root
-        persistenceQueue.sync { Self.persist(snapshot, root: root) }
+        let job = nextSaveJob()
+        let error = persistenceQueue.sync { Self.persist(job) }
+        finishSave(error, generation: job.generation)
+    }
+
+    /// Editors hand over formatting a moment after typing stops. This asks them to do it now.
+    func flushEditors() {
+        NotificationCenter.default.post(name: .jotvellaFlushEditors, object: nil)
+    }
+
+    private struct SaveJob {
+        let notebooks: [Notebook]
+        let root: URL
+        let deletedNotebooks: Set<UUID>
+        let deletedSections: Set<UUID>
+        let generation: Int
+    }
+
+    private func nextSaveJob() -> SaveJob {
+        saveGeneration += 1
+        return SaveJob(notebooks: notebooks, root: root, deletedNotebooks: deletedNotebookIDs, deletedSections: deletedSectionIDs, generation: saveGeneration)
+    }
+
+    /// Shows or clears the save warning, ignoring results older than the last one seen. Retries after a failure.
+    private func finishSave(_ error: Error?, generation: Int) {
+        guard generation > finishedSaveGeneration else { return }
+        finishedSaveGeneration = generation
+        let message = error?.localizedDescription
+        if saveError != message { saveError = message }
+        saveRetry?.cancel()
+        saveRetry = nil
+        guard error != nil else { return }
+        let retry = DispatchWorkItem { [weak self] in self?.schedulePersist() }
+        saveRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: retry)
     }
 
     private func schedulePersist() {
         pendingPersist?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let snapshot = self.notebooks
-            let root = self.root
-            self.persistenceQueue.async {
-                Self.persist(snapshot, root: root)
+            let job = self.nextSaveJob()
+            self.persistenceQueue.async { [weak self] in
+                let error = Self.persist(job)
+                DispatchQueue.main.async { self?.finishSave(error, generation: job.generation) }
             }
         }
         pendingPersist = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(450), execute: work)
     }
 
-    private func persist() {
-        Self.persist(notebooks, root: root)
-    }
-
-    nonisolated private static func persist(_ notebooks: [Notebook], root: URL) {
-        guard !root.path.isEmpty else { return }
+    /// Writes the library and returns the first error. Files are only ever removed for notebooks and
+    /// sections the user deleted: a file the app does not recognize may hold notes it failed to read.
+    nonisolated private static func persist(_ job: SaveJob) -> Error? {
+        guard !job.root.path.isEmpty else { return nil }
+        let notebooks = job.notebooks
+        let root = job.root
         let manager = FileManager.default
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let packagesRoot = root.appendingPathComponent("Notebooks", isDirectory: true)
         let emptyLibraryMarker = packagesRoot.appendingPathComponent(".empty-library")
+        var firstError: Error?
+
+        for id in job.deletedNotebooks {
+            try? manager.removeItem(at: packagesRoot.appendingPathComponent("\(id.uuidString).jotpkg", isDirectory: true))
+        }
         if notebooks.isEmpty {
-            try? manager.createDirectory(at: packagesRoot, withIntermediateDirectories: true)
-            try? Data().write(to: emptyLibraryMarker, options: .atomic)
-            return
+            do {
+                try manager.createDirectory(at: packagesRoot, withIntermediateDirectories: true)
+                try Data().write(to: emptyLibraryMarker, options: .atomic)
+            } catch { firstError = error }
+            return firstError
         }
         try? manager.removeItem(at: emptyLibraryMarker)
         for (orderNum, notebook) in notebooks.enumerated() {
             let package = packagesRoot.appendingPathComponent("\(notebook.id.uuidString).jotpkg", isDirectory: true)
             let resources = package.appendingPathComponent("Resources", isDirectory: true)
             let sectionsDirectory = package.appendingPathComponent("Sections", isDirectory: true)
-            guard (try? manager.createDirectory(at: resources, withIntermediateDirectories: true)) != nil,
-                  (try? manager.createDirectory(at: sectionsDirectory, withIntermediateDirectories: true)) != nil,
-                  let tocData = try? encoder.encode(NotebookPackageTOC(notebookID: notebook.id, notebookName: notebook.name, sectionIDs: notebook.sections.map(\.id), orderNum: orderNum, isStarred: notebook.isStarred)) else { continue }
+            do {
+                try manager.createDirectory(at: resources, withIntermediateDirectories: true)
+                try manager.createDirectory(at: sectionsDirectory, withIntermediateDirectories: true)
+            } catch {
+                firstError = firstError ?? error
+                continue
+            }
 
+            var sectionsSaved = true
             for section in notebook.sections {
-                guard let sectionData = try? encoder.encode(section) else { continue }
-                try? sectionData.write(to: sectionsDirectory.appendingPathComponent("\(section.id.uuidString).jotdoc"), options: .atomic)
+                do {
+                    try encoder.encode(section).write(to: sectionsDirectory.appendingPathComponent("\(section.id.uuidString).jotdoc"), options: .atomic)
+                } catch {
+                    sectionsSaved = false
+                    firstError = firstError ?? error
+                }
             }
 
             for image in notebook.sections.flatMap(\.pages).flatMap(\.images) {
@@ -589,33 +720,25 @@ final class NotebookStore: ObservableObject {
                     try? manager.copyItem(at: legacyImage, to: destination)
                 }
             }
-            try? tocData.write(to: package.appendingPathComponent("Notebook.jottoc"), options: .atomic)
 
-            // Remove section files and resource images no longer referenced by
-            // the current model so deleted content does not accumulate on disk.
-            // The TOC's sectionIDs remain the source of truth on load, so this
-            // only reclaims storage and never changes what is read back.
-            let liveSectionFiles = Set(notebook.sections.map { "\($0.id.uuidString).jotdoc" })
-            pruneDirectory(sectionsDirectory, keeping: liveSectionFiles, manager: manager)
-            let liveImageFiles = Set(notebook.sections.flatMap(\.pages).flatMap(\.images).map(\.filename))
-            pruneDirectory(resources, keeping: liveImageFiles, manager: manager)
-        }
-
-        // Remove notebook packages for notebooks no longer in the library.
-        let livePackages = Set(notebooks.map { "\($0.id.uuidString).jotpkg" })
-        if let packageURLs = try? manager.contentsOfDirectory(at: packagesRoot, includingPropertiesForKeys: nil) {
-            for url in packageURLs where url.pathExtension == "jotpkg" && !livePackages.contains(url.lastPathComponent) {
-                try? manager.removeItem(at: url)
+            // The index must never point at sections that did not reach the disk.
+            guard sectionsSaved else { continue }
+            do {
+                let toc = NotebookPackageTOC(notebookID: notebook.id, notebookName: notebook.name, sectionIDs: notebook.sections.map(\.id), orderNum: orderNum, isStarred: notebook.isStarred)
+                try encoder.encode(toc).write(to: package.appendingPathComponent("Notebook.jottoc"), options: .atomic)
+            } catch {
+                firstError = firstError ?? error
+                continue
+            }
+            for id in job.deletedSections {
+                try? manager.removeItem(at: sectionsDirectory.appendingPathComponent("\(id.uuidString).jotdoc"))
             }
         }
+        return firstError
     }
+}
 
-    /// Delete every regular file in `directory` whose name is not in `keeping`.
-    /// Used to reclaim storage from sections/images removed from the model.
-    nonisolated private static func pruneDirectory(_ directory: URL, keeping: Set<String>, manager: FileManager) {
-        guard let urls = try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        for url in urls where !keeping.contains(url.lastPathComponent) {
-            try? manager.removeItem(at: url)
-        }
-    }
+extension Notification.Name {
+    /// Posted when pending editor changes must reach the store now (saving, quitting, leaving a page).
+    static let jotvellaFlushEditors = Notification.Name("jotvellaFlushEditors")
 }

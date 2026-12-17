@@ -10,7 +10,9 @@ struct FreeformPage: View {
     @FocusState private var pageTitleIsFocused: Bool
     let page: NotePage
     @State private var canvasSize: CGSize = .zero
-    @State private var legacyBlockID = UUID()
+    /// Pages saved before content blocks have one implicit text block. Using the page's id keeps its
+    /// editor separate from every other page's, so edits can never cross over.
+    private var legacyBlockID: UUID { page.id }
     @State private var loadedImages: [UUID: NSImage] = [:]
     @State private var editorCommand: EditorCommand?
     @State private var bodyFocusTargetID: UUID?
@@ -74,10 +76,10 @@ struct FreeformPage: View {
                             Text("·").foregroundStyle(.quaternary)
                             Text("\(wordCount) words")
                             Spacer()
-                            Label("Private", systemImage: "lock.fill")
+                            Label("Stored on this Mac", systemImage: "internaldrive")
                         }
                 .font(.caption).foregroundStyle(.secondary)
-                        TextField("Untitled", text: Binding(get: { page.title }, set: { value in store.updatePage { $0.title = value } }))
+                        TextField("Untitled", text: Binding(get: { page.title }, set: { value in store.updatePage(page.id) { $0.title = value } }))
                             .font(.system(size: 36, weight: .bold))
                             .textFieldStyle(.plain)
                             .padding(.bottom, 3)
@@ -86,7 +88,7 @@ struct FreeformPage: View {
                                 pageTitleIsFocused = false
                                 DispatchQueue.main.async { moveFocusToBody() }
                             }
-                        TagBar(tags: page.tags ?? [], onChange: { newTags in store.updatePage { $0.tags = newTags.isEmpty ? nil : newTags } })
+                        TagBar(tags: page.tags ?? [], onChange: { newTags in store.updatePage(page.id) { $0.tags = newTags.isEmpty ? nil : newTags } })
                             .padding(.top, -8)
                     }
                     .frame(width: max(540, min(940, geometry.size.width - 100)), alignment: .leading)
@@ -170,7 +172,7 @@ struct FreeformPage: View {
                             let displayWidth = imageResize.flatMap { $0.id == image.id ? $0.width : nil } ?? image.width
                             Image(nsImage: nsImage).resizable().scaledToFit().frame(width: displayWidth)
                                 .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(selectedImageID == image.id ? Color.white : .clear, lineWidth: 2))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(selectedImageID == image.id ? Color.accentColor : .clear, lineWidth: 2))
                                 .overlay(alignment: .topTrailing) {
                                     if selectedImageID == image.id {
                                         Button(role: .destructive) { deleteImage(image.id) } label: {
@@ -297,7 +299,6 @@ struct FreeformPage: View {
             dropAccidentalTitleFocus()
             selectedImageID = nil
             loadedImages.removeAll()
-            legacyBlockID = UUID()
             selectedTextBlock = nil
             caretOffset = 0
             selectedLength = 0
@@ -694,12 +695,13 @@ struct FreeformPage: View {
         let rows = min(max(1, requestedRows), PageTable.maxRows)
         let columns = min(max(1, requestedColumns), PageTable.maxColumns)
         let defaultColumnWidth = min(150, max(70, 920 / Double(columns)))
+        store.flushEditors() // The split below needs the current formatting.
         let table = PageTable(
             cells: Array(repeating: Array(repeating: "", count: columns), count: rows),
             columnWidths: Array(repeating: defaultColumnWidth, count: columns),
             rowHeights: Array(repeating: 42, count: rows)
         )
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             var blocks = target.contentBlocks
             if blocks.isEmpty {
                 blocks.append(.textBlock(target.body, richTextData: target.richTextData))
@@ -717,8 +719,10 @@ struct FreeformPage: View {
                 let beforeID = blocks[index].id
                 let oldData = blocks[index].richTextData
                 let attributed = oldData.flatMap { try? NSAttributedString(data: $0, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) } ?? NSAttributedString(string: source, attributes: [.font: NSFont.systemFont(ofSize: 14)])
-                let beforeData = rtfData(attributed.attributedSubstring(from: NSRange(location: 0, length: safeOffset)))
-                let afterData = rtfData(attributed.attributedSubstring(from: NSRange(location: endOffset, length: max(0, attributed.length - endOffset))))
+                let safeBefore = min(safeOffset, attributed.length)
+                let safeAfter = min(endOffset, attributed.length)
+                let beforeData = rtfData(attributed.attributedSubstring(from: NSRange(location: 0, length: safeBefore)))
+                let afterData = rtfData(attributed.attributedSubstring(from: NSRange(location: safeAfter, length: attributed.length - safeAfter)))
                 let replacement = [PageContentBlock.textBlock(before, id: beforeID, richTextData: beforeData), .tableBlock(table), .textBlock(after, richTextData: afterData)]
                 blocks.replaceSubrange(index...index, with: replacement)
             } else {
@@ -767,7 +771,7 @@ struct FreeformPage: View {
     }
     private func blockTextBinding(_ block: PageContentBlock) -> Binding<String> {
         Binding(get: { page.contentBlocks.isEmpty ? page.body : (page.contentBlocks.first(where: { $0.id == block.id })?.text ?? "") }, set: { value in
-            store.updatePage { target in
+            store.updatePage(page.id) { target in
                 if target.contentBlocks.isEmpty { target.body = value }
                 else if let index = target.contentBlocks.firstIndex(where: { $0.id == block.id }) { target.contentBlocks[index].text = value; target.body = target.contentBlocks.compactMap(\.text).joined() }
             }
@@ -775,7 +779,7 @@ struct FreeformPage: View {
     }
     private func blockRichDataBinding(_ block: PageContentBlock) -> Binding<Data?> {
         Binding(get: { page.contentBlocks.isEmpty ? page.richTextData : page.contentBlocks.first(where: { $0.id == block.id })?.richTextData }, set: { value in
-            store.updatePage { target in
+            store.updatePage(page.id) { target in
                 if target.contentBlocks.isEmpty { target.richTextData = value }
                 else if let index = target.contentBlocks.firstIndex(where: { $0.id == block.id }) { target.contentBlocks[index].richTextData = value }
             }
@@ -826,7 +830,7 @@ struct FreeformPage: View {
         return CGPoint(x: textOriginX, y: y)
     }
     private func updateTable(blockID: UUID, cells: [[String]]) {
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             guard let i = target.contentBlocks.firstIndex(where: { $0.id == blockID }), var table = target.contentBlocks[i].table else { return }
             table.cells = cells
             if table.columnWidths?.count != (cells.first?.count ?? 0) { table.columnWidths = nil }
@@ -835,24 +839,24 @@ struct FreeformPage: View {
         }
     }
     private func updateTableColumnWidths(blockID: UUID, widths: [Double]) {
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             guard let i = target.contentBlocks.firstIndex(where: { $0.id == blockID }), target.contentBlocks[i].table != nil else { return }
             target.contentBlocks[i].table?.columnWidths = widths
         }
     }
     private func updateTableRowHeights(blockID: UUID, heights: [Double]) {
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             guard let i = target.contentBlocks.firstIndex(where: { $0.id == blockID }), target.contentBlocks[i].table != nil else { return }
             target.contentBlocks[i].table?.rowHeights = heights
         }
     }
     private func updateWholeTable(blockID: UUID, table: PageTable) {
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             guard let i = target.contentBlocks.firstIndex(where: { $0.id == blockID }), target.contentBlocks[i].table != nil else { return }
             target.contentBlocks[i].table = table
         }
     }
-    private func deleteTable(blockID: UUID) { store.updatePage { $0.contentBlocks.removeAll { $0.id == blockID } } }
+    private func deleteTable(blockID: UUID) { store.updatePage(page.id) { $0.contentBlocks.removeAll { $0.id == blockID } } }
 
     private func insertionPoint() -> CGPoint {
         if selectedTextBlock != nil, let caretCanvasPoint { return caretCanvasPoint }
@@ -925,7 +929,7 @@ struct FreeformPage: View {
     }
     private func commitImageResize(_ image: PageImage, nsImage: NSImage, width: Double) {
         let aspect = nsImage.size.width > 0 ? Double(nsImage.size.height / nsImage.size.width) : 0.75
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             guard let index = target.images.firstIndex(where: { $0.id == image.id }) else { return }
             target.images[index].y = max(180, image.y + (width - image.width) * aspect / 2)
             target.images[index].width = width
@@ -952,9 +956,10 @@ struct FreeformPage: View {
     /// Splits the current text block at the caret and puts an empty code block between the halves.
     /// If the caret is already in a code block, turns that block back into normal text.
     private func insertCodeBlock() {
+        store.flushEditors() // The split below needs the current formatting.
         let newID = UUID()
         var focusID = newID
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             var blocks = target.contentBlocks
             if blocks.isEmpty {
                 blocks.append(.textBlock(target.body, id: legacyBlockID, richTextData: target.richTextData))
@@ -1000,7 +1005,7 @@ struct FreeformPage: View {
     private func removeEmptyBlock() {
         guard let id = selectedTextBlock else { return }
         var focus: UUID?
-        store.updatePage { target in
+        store.updatePage(page.id) { target in
             var blocks = target.contentBlocks
             guard blocks.count > 1,
                   let index = blocks.firstIndex(where: { $0.id == id && $0.table == nil && ($0.text ?? "").isEmpty }) else { return }

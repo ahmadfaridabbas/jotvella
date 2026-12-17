@@ -13,6 +13,7 @@ struct JotvellaApp: App {
             JotvellaWindow()
                 .environmentObject(store)
                 .onAppear {
+                    JotvellaAppDelegate.store = store
                     applyAppearance(appearance)
                     store.runAutomaticBackupIfNeeded()
                 }

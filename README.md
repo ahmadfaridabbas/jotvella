@@ -2,39 +2,37 @@
 
 A personal knowledge-base / note-taking app for **macOS** (iOS planned). Notes, at home.
 
-Jotvella organizes your thinking into a familiar hierarchy — notebook → section group → section → page — on a free-canvas, "type anywhere" page model. It is a clean-room design built from scratch using public Apple frameworks and the openly published Microsoft OneNote file-format specifications. **No code, assets, or UI are copied from any existing product.**
+Jotvella organizes your thinking into a familiar hierarchy — notebook → section → page — with pages that hold text, tables and pictures together. It is a clean-room design built from scratch using public Apple frameworks and the openly published Microsoft OneNote file-format specifications. **No code, assets, or UI are copied from any existing product.**
 
 **[Website & download →](https://ahmadfaridabbas.github.io/jotvella/)**
 
-macOS 13+ · Apple Silicon + Intel
+macOS 13+ · Apple Silicon
 
 ---
 
 ## Features
 
-- Hierarchical notebooks (notebook → section group → section → page)
-- Free-canvas, block-based "type anywhere" pages
-- Rich text, tables, images, attachments, drawings (ink), tags, inter-page links
-- Per-section AES-256 encryption with Touch ID / passcode unlock
-- Local-first storage with optional iCloud sync
-- OneNote interoperability (read `.one` / `.onetoc2` / `.onepkg`) via public specs
-- Fast full-text search with background indexing
+- Hierarchical notebooks (notebook → section → page)
+- Pages that mix rich text, tables, code blocks and pictures; pictures can be dragged anywhere
+- Headings, lists, checklists, highlights, tags and links between pages
+- Local storage: notes are plain files on your Mac and nothing is uploaded
+- OneNote import from `.one` section files (text, tables and pictures; not formatting, ink or attachments)
+- Search across titles, text, tables and tags, and find in page
 - Backup and restore: one-file library backups (File menu), plus an automatic daily backup that keeps the last seven
+
+### Planned, not available yet
+
+Per-section encryption, iCloud sync, drawings, file attachments, section groups, indexed search and an iOS version. **Notes are currently stored unencrypted**, so rely on FileVault to protect sensitive content.
 
 ## Tech stack
 
 | Layer | Technology |
 |---|---|
-| UI | SwiftUI + AppKit where needed |
-| Persistence / index | SwiftData / Core Data over SQLite |
-| Document format | File package via `FileWrapper` (source of truth) |
-| Rich text / rendering | TextKit 2 / WebKit; PDFKit; CoreGraphics |
-| Drawing / ink | PencilKit |
-| Encryption | CryptoKit (AES-256-GCM) |
-| Auth | LocalAuthentication (Touch ID / passcode) |
-| Cloud sync | CloudKit (iCloud) |
-| Search | Background indexer + CoreSpotlight |
-| OCR / NLP | Vision + NaturalLanguage |
+| UI | SwiftUI + AppKit |
+| Text editing | `NSTextView` (TextKit), saved as RTF |
+| Storage | One `.jotpkg` folder per notebook, with JSON section files and pictures |
+| Search | In-memory text match |
+| OneNote import | Bundled Rust helper using onenote.rs |
 
 ## Building
 

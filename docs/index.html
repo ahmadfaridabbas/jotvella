@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jotvella — Notes, at home</title>
-<meta name="description" content="A personal knowledge-base and note-taking app for macOS. Notebooks, free-canvas pages, encryption, OneNote import — local-first and calm by default.">
+<meta name="description" content="A personal knowledge-base and note-taking app for macOS. Notebooks, rich text, tables, pictures, OneNote import — local-first and calm by default.">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
 <link rel="manifest" href="https://ahmadfaridabbas.github.io/jotvella/manifest-v2.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="https://ahmadfaridabbas.github.io/jotvella/apple-touch-icon.png">
@@ -201,7 +201,7 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
       <a class="btn btn-primary" href="#install">Download for macOS ↓</a>
       <a class="btn btn-ghost" href="#appearance">See it in light &amp; dark ↓</a>
     </div>
-    <div class="meta"><b>v1.0.4</b> &nbsp;/&nbsp; macOS 13+ &nbsp;/&nbsp; Apple Silicon</div>
+    <div class="meta"><b>v1.0.5</b> &nbsp;/&nbsp; macOS 13+ &nbsp;/&nbsp; Apple Silicon</div>
   </div>
 </header>
 
@@ -210,7 +210,7 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
     <div class="window">
       <div class="win-bar"><i></i><i></i><i></i><span>Jotvella — Software Projects / Jotvella</span></div>
       <a href="#" class="lb-trigger" aria-label="Enlarge the Jotvella workspace">
-        <img id="heroShot" src="assets/workspace-light.png" alt="The Jotvella workspace: a three-pane layout with a notebook sidebar, page list, and a free-canvas editor.">
+        <img id="heroShot" src="assets/workspace-light.png" alt="The Jotvella workspace: a three-pane layout with a notebook sidebar, page list, and a page editor.">
       </a>
     </div>
   </div>
@@ -251,15 +251,15 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
         <div class="tag">02 / The idea</div>
         <h2 class="serif">Structure that recedes while you think.</h2>
       </div>
-      <p>A familiar hierarchy — notebook, section, page — on a free-canvas model where you can type anywhere.</p>
+      <p>A familiar hierarchy — notebook, section, page — with pages that hold text, tables, and pictures together.</p>
     </div>
     <div class="grid">
-      <div class="feat"><span class="chip" style="background:var(--red)">▤</span><div class="n">01</div><h3>Notebook hierarchy</h3><p>Notebook → section group → section → page. Nest it as deep as your thinking goes.</p></div>
-      <div class="feat"><span class="chip" style="background:var(--blue)">◈</span><div class="n">02</div><h3>Type anywhere</h3><p>Block-based, free-canvas pages. Place text, tables, images, and ink wherever they belong.</p></div>
-      <div class="feat"><span class="chip" style="background:var(--yellow)">✎</span><div class="n">03</div><h3>Rich editor</h3><p>Rich text, tables, attachments, PencilKit drawings, tags, and wiki-style inter-page links.</p></div>
-      <div class="feat"><span class="chip" style="background:var(--accent)">⚿</span><div class="n">04</div><h3>Per-section encryption</h3><p>AES-256 sections unlocked with Touch ID or a passcode. Private stays private.</p></div>
-      <div class="feat"><span class="chip" style="background:var(--green)">⌕</span><div class="n">05</div><h3>Fast search</h3><p>Background full-text indexing with CoreSpotlight. Find a thought the moment you need it.</p></div>
-      <div class="feat"><span class="chip" style="background:var(--ink)">⇄</span><div class="n">06</div><h3>OneNote import</h3><p>Reads <code>.one</code>, <code>.onetoc2</code>, and <code>.onepkg</code> via Microsoft's public specs.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--red)">▤</span><div class="n">01</div><h3>Notebook hierarchy</h3><p>Notebook → section → page. Drag sections into the order you want and give each one an icon.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--blue)">◈</span><div class="n">02</div><h3>Flexible pages</h3><p>Mix text, tables, and code blocks on one page, and drag pictures wherever they belong.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--yellow)">✎</span><div class="n">03</div><h3>Rich editor</h3><p>Headings, lists, checklists, highlights, and tables, plus tags and links between pages.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--accent)">↺</span><div class="n">04</div><h3>Backup and restore</h3><p>Save the whole library as one file. An automatic daily backup keeps the last seven.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--green)">⌕</span><div class="n">05</div><h3>Search</h3><p>Search titles, text, tables, and tags across every notebook, or find within a page.</p></div>
+      <div class="feat"><span class="chip" style="background:var(--ink)">⇄</span><div class="n">06</div><h3>OneNote import</h3><p>Brings text, tables, and pictures in from <code>.one</code> section files. Formatting, ink, and attachments are not imported.</p></div>
     </div>
   </div>
 </section>
@@ -271,18 +271,15 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
         <div class="tag">03 / Built with</div>
         <h2 class="serif">Native, local-first, and calm by default.</h2>
       </div>
-      <p>A clean-room design made entirely from public Apple frameworks and open specifications.</p>
+      <p>A clean-room design made from public Apple frameworks, open specifications, and an open-source OneNote parser.</p>
     </div>
     <div class="specs">
       <div class="spec-row"><b>Interface</b><span>SwiftUI + AppKit</span></div>
-      <div class="spec-row"><b>Persistence</b><span>SwiftData / Core Data</span></div>
-      <div class="spec-row"><b>Document format</b><span>FileWrapper package</span></div>
-      <div class="spec-row"><b>Drawing / ink</b><span>PencilKit</span></div>
-      <div class="spec-row"><b>Encryption</b><span>CryptoKit · AES-256-GCM</span></div>
-      <div class="spec-row"><b>Authentication</b><span>LocalAuthentication</span></div>
-      <div class="spec-row"><b>Cloud sync</b><span>CloudKit (iCloud)</span></div>
-      <div class="spec-row"><b>Search · OCR</b><span>CoreSpotlight · Vision</span></div>
+      <div class="spec-row"><b>Text editing</b><span>NSTextView (TextKit)</span></div>
+      <div class="spec-row"><b>Storage</b><span>JSON files on your Mac</span></div>
+      <div class="spec-row"><b>OneNote import</b><span>Rust · onenote.rs</span></div>
     </div>
+    <p style="margin:28px 0 0;color:var(--muted);font-size:14.5px"><b>Planned, not in the app yet:</b> encryption, iCloud sync, drawings, attachments, section groups, and an iOS version. Notes are currently stored unencrypted.</p>
   </div>
 </section>
 
@@ -294,7 +291,7 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
       <div class="steps">
         <div class="step"><div class="n">1</div><h4>Download &amp; unzip</h4><p>Open the ZIP to reveal <code>Jotvella.app</code>.</p></div>
         <div class="step"><div class="n">2</div><h4>Approve it</h4><p>First launch, allow it in <b>System Settings → Privacy &amp; Security</b>.</p></div>
-        <div class="step"><div class="n">3</div><h4>Start writing</h4><p>Make a notebook, add a page, and type anywhere on it.</p></div>
+        <div class="step"><div class="n">3</div><h4>Start writing</h4><p>Make a notebook, add a page, and start typing.</p></div>
       </div>
       <a class="btn btn-primary" href="https://github.com/ahmadfaridabbas/jotvella/releases/latest">Download Jotvella ↓</a>
       <p class="note">This build is locally signed and not Apple-notarized, so macOS may ask you to approve it in Privacy &amp; Security. Requires macOS 13 or later on Apple Silicon. Jotvella is a clean-room design — no code, assets, or UI are copied from any existing product.</p>
@@ -310,7 +307,7 @@ footer{padding:56px 0 70px;border-top:1px solid var(--line)}
       <a href="https://github.com/ahmadfaridabbas/jotvella/releases">Releases</a>
       <a href="#appearance">Appearance</a>
     </div>
-    <span>Notes, at home. · v1.0.4</span>
+    <span>Notes, at home. · v1.0.5</span>
   </div>
 </footer>
 

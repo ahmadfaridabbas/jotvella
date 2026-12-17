@@ -95,7 +95,7 @@ struct SectionSidebarRow: View {
         .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
         .listRowBackground(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isSelected ? Color.white.opacity(0.13) : Color.clear)
+                .fill(isSelected ? Color.primary.opacity(0.1) : Color.clear)
                 .padding(.leading, 34)
                 .padding(.trailing, 17)
         )

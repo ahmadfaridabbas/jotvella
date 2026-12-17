@@ -13,10 +13,12 @@ struct BackupInfo: Codable, Equatable {
 enum BackupError: LocalizedError {
     case notABackup
     case toolFailed(String)
+    case unsavedChanges(String)
     var errorDescription: String? {
         switch self {
         case .notABackup: "This file is not a Jotvella backup."
         case .toolFailed(let detail): "The backup archive could not be read or written. \(detail)"
+        case .unsavedChanges(let detail): "Your latest changes could not be saved, so the backup would be incomplete. \(detail)"
         }
     }
 }
@@ -40,6 +42,7 @@ extension NotebookStore {
     @discardableResult
     func createBackup(to destination: URL) async throws -> BackupInfo {
         saveNow()
+        if let saveError { throw BackupError.unsavedChanges(saveError) }
         let info = BackupInfo(
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
             created: .now,
@@ -134,7 +137,7 @@ extension NotebookStore {
     func restoreLibrary(from prepared: PreparedBackup) async throws {
         defer { try? FileManager.default.removeItem(at: prepared.workDirectory) }
         let manager = FileManager.default
-        if !notebooks.isEmpty {
+        if !notebooks.isEmpty || !unreadableFiles.isEmpty {
             try await createBackup(to: backupsFolder.appendingPathComponent(Self.backupFileName(prefix: "Jotvella Before Restore")))
         }
         saveNow()
@@ -150,7 +153,8 @@ extension NotebookStore {
                 try manager.moveItem(at: staged, to: target)
             }
         }
-        notebooks = Self.joiningAdjacentPlainTextBlocks(in: loadNotebookPackages() ?? [])
+        forgetDeletions()
+        notebooks = loadNotebookPackages() ?? []
         selectedNotebook = nil
         selectedSection = nil
         selectedPage = nil
@@ -175,6 +179,8 @@ extension NotebookStore {
         Task {
             defer { automaticBackupInProgress = false }
             guard (try? await createBackup(to: destination)) != nil else { return }
+            // Older backups may be the only good copy of notes that can no longer be read.
+            guard unreadableFiles.isEmpty else { return }
             for old in existing.dropFirst(max(0, limit - 1)) { try? manager.removeItem(at: old.url) }
         }
     }

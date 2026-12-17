@@ -8,7 +8,7 @@ enum PageClipboard {
         return [.textBlock(page.body, richTextData: page.richTextData)] + page.tables.map(PageContentBlock.tableBlock)
     }
 
-    /// Text blocks keep their formatting. Tables become tab-separated rows, which paste
+    /// Text blocks keep their formatting (unless it was saved for different text, which older versions could do). Tables become tab-separated rows, which paste
     /// into spreadsheets and into Jotvella tables.
     static func attributedString(for page: NotePage) -> NSAttributedString {
         let plain: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor]
@@ -18,7 +18,8 @@ enum PageClipboard {
             if let table = block.table {
                 piece = NSAttributedString(string: table.cells.map { $0.joined(separator: "\t") }.joined(separator: "\n"), attributes: plain)
             } else if let data = block.richTextData,
-                      let rich = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
+                      let rich = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil),
+                      rich.string == block.text {
                 piece = rich
             } else {
                 piece = NSAttributedString(string: block.text ?? "", attributes: plain)

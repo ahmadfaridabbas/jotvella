@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Shared tint used across sidebar icons and labels.
 enum SectionIconPalette {
-    static let tint = Color.white
+    /// Adapts to light and dark mode.
+    static let tint = Color.primary
 }
 
 /// A compact grid for picking a section's SF Symbol icon.

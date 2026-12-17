@@ -38,6 +38,7 @@ struct JotvellaWindow: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showingRecent = false
     @State private var importError: String?
+    @State private var showUnreadableWarning = false
     @State private var importAlertTitle = "OneNote Import Failed"
     @State private var deleteConfirmation: DeleteConfirmation?
     @State private var expandedNotebookIDs: Set<UUID> = []
@@ -90,7 +91,15 @@ struct JotvellaWindow: View {
             Text(importError ?? "")
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .tint(.white)
+        .tint(.primary)
+        .onAppear { showUnreadableWarning = !store.unreadableFiles.isEmpty }
+        .onChange(of: store.unreadableFiles) { files in showUnreadableWarning = !files.isEmpty }
+        .alert("Some notes could not be opened", isPresented: $showUnreadableWarning) {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(store.unreadableFiles) }
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(unreadableMessage)
+        }
         .onAppear { WindowLaunchCoordinator.openMainWindow = { openWindow(id: "main") } }
     }
 
@@ -186,7 +195,8 @@ struct JotvellaWindow: View {
             for block in blocks {
                 if let text = block.text {
                     if let data = block.richTextData,
-                       let richText = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
+                       let richText = try? NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil),
+                       richText.string == text {
                         content.append(richText)
                     } else if !text.isEmpty {
                         content.append(NSAttributedString(string: text, attributes: [
@@ -284,7 +294,7 @@ struct JotvellaWindow: View {
             .tint(SectionIconPalette.tint)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(store.selectedNotebook == nil && !showingRecent ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(store.selectedNotebook == nil && !showingRecent ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .padding(.horizontal, 10)
             .padding(.bottom, 3)
 
@@ -302,7 +312,7 @@ struct JotvellaWindow: View {
             .tint(SectionIconPalette.tint)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(showingRecent ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(showingRecent ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
 
@@ -475,6 +485,7 @@ struct JotvellaWindow: View {
                     if store.query.isEmpty {
                         Button("Create Page") { store.addPage() }
                             .buttonStyle(.borderedProminent)
+                            .tint(.accentColor)
                             .controlSize(.small)
                             .padding(.top, 3)
                     }
@@ -553,23 +564,43 @@ struct JotvellaWindow: View {
         return [page.title, page.body, blockText, tableText, (page.tags ?? []).joined(separator: " ")].contains { $0.localizedStandardContains(query) }
     }
 
+    private var unreadableMessage: String {
+        let names = store.unreadableFiles.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+        let more = store.unreadableFiles.count > 5 ? "\n…and \(store.unreadableFiles.count - 5) more." : ""
+        return "Some files are damaged, missing or from a newer version of Jotvella. They have not been changed or deleted. You can restore a backup from the File menu.\n\n\(names)\(more)"
+    }
+
     private var editor: some View {
         VStack(spacing: 0) {
+            if let saveError = store.saveError {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Your changes are not being saved").font(.callout.weight(.semibold))
+                        Text(saveError).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    Button("Try Again") { store.saveNow() }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(Color.orange.opacity(0.14))
+            }
             if let page = store.currentPage {
                 FreeformPage(page: page)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 26, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .frame(width: 64, height: 64)
-                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     Text("A clear page to begin")
                         .font(.system(.title2).weight(.bold))
                     Text("Choose a page from your library, or create one for a new idea.")
                         .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("Create a Page") { store.addPage() }
                         .buttonStyle(.borderedProminent)
+                            .tint(.accentColor)
                         .padding(.top, 4)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
